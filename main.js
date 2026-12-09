@@ -32,6 +32,7 @@ const WIN_H = 660
 const TOP_GAP = 8
 
 let win = null
+const LINUX = process.platform === 'linux'
 let tray = null
 let state = null
 let tickTimer = null
@@ -586,9 +587,20 @@ function createWindow () {
 
   // Acima de quase tudo, como a ilha: inclusive de janelas "sempre no topo".
   win.setAlwaysOnTop(true, 'screen-saver')
-  // A area transparente deixa o clique passar; o renderer liga a captura
-  // so enquanto o mouse esta sobre a ilha.
-  win.setIgnoreMouseEvents(true)
+  if (LINUX) {
+    // No Linux (XWayland) o cursor so e informado sobre janelas X11, entao a
+    // consulta ao cursor nao serve. A janela recorta a area clicavel no
+    // formato da ilha (setShape, a cada island-rect) e recebe o mouse direto.
+    win.webContents.on('input-event', (_e, ev) => {
+      if (dragTimer) return
+      if (ev.type === 'mouseEnter' || ev.type === 'mouseMove') setHover(true)
+      else if (ev.type === 'mouseLeave') setHover(false)
+    })
+  } else {
+    // A area transparente deixa o clique passar; o renderer liga a captura
+    // so enquanto o mouse esta sobre a ilha.
+    win.setIgnoreMouseEvents(true)
+  }
   placeWindow()
 
   win.loadFile('index.html')
@@ -621,14 +633,25 @@ ipcMain.on('hide', () => { if (win) { win.hide(); updateTray() } })
 // O renderer informa onde a ilha esta dentro da janela, a cada mudanca de tamanho.
 let islandRect = null
 ipcMain.on('island-rect', (_e, r) => {
-  if (r && [r.x, r.y, r.w, r.h].every(Number.isFinite)) islandRect = r
+  if (!r || ![r.x, r.y, r.w, r.h].every(Number.isFinite)) return
+  islandRect = r
+  if (LINUX && win && !win.isDestroyed()) {
+    win.setShape([{ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.w), height: Math.round(r.h) }])
+  }
 })
+
+function setHover (inside) {
+  if (inside === hoverInside || !win || win.isDestroyed()) return
+  hoverInside = inside
+  win.webContents.send('hover', inside)
+}
 
 // Hover por consulta ao cursor: no Windows o encaminhamento de mousemove de
 // janela transparente atravessavel nao chega ao renderer. Fora da ilha o clique
 // passa para o que esta embaixo; dentro, a ilha captura.
 let hoverInside = false
 function pollHover () {
+  if (LINUX) return // no Linux o hover vem dos eventos da propria janela
   if (!win || win.isDestroyed() || !win.isVisible() || !islandRect) return
   // Arrastando: a captura fica ligada, senao um puxao rapido solta o mouseup em outra janela.
   if (dragTimer) return
